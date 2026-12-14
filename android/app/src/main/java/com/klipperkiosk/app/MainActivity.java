@@ -18,6 +18,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,12 +31,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -89,23 +84,6 @@ public class MainActivity extends AppCompatActivity {
     private static final int COLOR_MUTED = Color.parseColor("#9CA3AF");
     private static final int COLOR_ACCENT = Color.parseColor("#38BDF8");
 
-    // Polyfill missing ES2022/ES2023 Array methods on Android 6 WebView 81
-    private static final String WEBVIEW_POLYFILL_JS =
-        "(function(){" +
-        "if(!Array.prototype.findLastIndex){Array.prototype.findLastIndex=function(p,t){for(var i=this.length-1;i>=0;i--){if(p.call(t,this[i],i,this))return i;}return -1;};}" +
-        "if(!Array.prototype.findLast){Array.prototype.findLast=function(p,t){var i=this.findLastIndex(p,t);return i>=0?this[i]:undefined;};}" +
-        "if(!Array.prototype.at){Array.prototype.at=function(n){n=Math.trunc(n)||0;if(n<0)n+=this.length;if(n<0||n>=this.length)return undefined;return this[n];};}" +
-        "})();";
-
-    // Strip expensive transitions, ripples, and box-shadows for low-RAM PowerVR GPU smoothness
-    private static final String PERF_CSS_JS =
-        "(function(){" +
-        "var id='klipperkiosk-perf-css';if(document.getElementById(id))return;" +
-        "var s=document.createElement('style');s.id=id;" +
-        "s.textContent='*,*::before,*::after{transition:none!important;animation-duration:0.001ms!important;animation-iteration-count:1!important;box-shadow:none!important;text-shadow:none!important;}.v-ripple__container{display:none!important;}';" +
-        "(document.head||document.documentElement).appendChild(s);" +
-        "})();";
-
     private static final class TabItem {
         String id;
         String title;
@@ -145,9 +123,10 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout actionsContainer;
     private FrameLayout webContainer;
     private FrameLayout sleepOverlay;
-    private WebView sharedWebView;
+    private NativePrinterView printerView;
     private RemoteManagementServer remoteServer;
     private MdnsResponder mdnsResponder;
+    private WifiManager.WifiLock wifiLock;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -171,20 +150,19 @@ public class MainActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (sharedWebView != null && sharedWebView.canGoBack()) {
-                    sharedWebView.goBack();
-                }
+                // Intentionally consumed for kiosk mode
             }
         });
 
         loadState();
         buildNativeLayout();
-        sharedWebView = createConfiguredWebView();
-        webContainer.addView(sharedWebView, new FrameLayout.LayoutParams(
+        printerView = new NativePrinterView(this);
+        webContainer.addView(printerView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
         renderTabBar();
+        acquireHighPerfWifiLock();
         registerNetworkCallback();
         startRemoteManagementServer();
         mdnsResponder = new MdnsResponder(this, MDNS_HOSTNAME);
@@ -217,8 +195,8 @@ public class MainActivity extends AppCompatActivity {
         if (isSleeping) {
             wakeFromSleep();
         } else {
-            if (sharedWebView != null) {
-                sharedWebView.onResume();
+            if (printerView != null) {
+                printerView.setPaused(false);
             }
             resetSleepTimer();
         }
@@ -227,8 +205,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         mainHandler.removeCallbacks(sleepRunnable);
-        if (sharedWebView != null) {
-            sharedWebView.onPause();
+        if (printerView != null) {
+            printerView.setPaused(true);
         }
         super.onPause();
     }
@@ -237,6 +215,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         mainHandler.removeCallbacks(retryRunnable);
         mainHandler.removeCallbacks(sleepRunnable);
+        releaseHighPerfWifiLock();
         unregisterNetworkCallback();
         if (remoteServer != null) {
             remoteServer.stop();
@@ -246,9 +225,9 @@ public class MainActivity extends AppCompatActivity {
             mdnsResponder.stop();
             mdnsResponder = null;
         }
-        if (sharedWebView != null) {
-            sharedWebView.destroy();
-            sharedWebView = null;
+        if (printerView != null) {
+            printerView.destroy();
+            printerView = null;
         }
         resolverPool.shutdownNow();
         super.onDestroy();
@@ -485,12 +464,12 @@ public class MainActivity extends AppCompatActivity {
         if (sleepOverlay != null) {
             sleepOverlay.setVisibility(View.VISIBLE);
         }
-        if (sharedWebView != null) {
-            sharedWebView.onPause();
-            sharedWebView.pauseTimers();
+        if (printerView != null) {
+            printerView.setPaused(true);
         }
 
         // Dim backlight to minimum and release FLAG_KEEP_SCREEN_ON so LCD can turn fully off
+        releaseHighPerfWifiLock();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.screenBrightness = 0.01f;
@@ -498,7 +477,34 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @SuppressWarnings("deprecation")
+    private void acquireHighPerfWifiLock() {
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "KlipperKiosk:WifiPerf");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseHighPerfWifiLock() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
     private void wakeFromSleep() {
+        acquireHighPerfWifiLock();
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null && !pm.isInteractive()) {
@@ -521,9 +527,8 @@ public class MainActivity extends AppCompatActivity {
         if (sleepOverlay != null) {
             sleepOverlay.setVisibility(View.GONE);
         }
-        if (sharedWebView != null) {
-            sharedWebView.resumeTimers();
-            sharedWebView.onResume();
+        if (printerView != null) {
+            printerView.setPaused(false);
         }
         applyKioskImmersiveMode();
         resetSleepTimer();
@@ -622,7 +627,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void activateTab(String tabId, boolean forceLoad) {
         TabItem target = findTab(tabId);
-        if (target == null || sharedWebView == null) return;
+        if (target == null || printerView == null) return;
 
         if (!forceLoad && tabId.equals(activeTabId)) {
             return;
@@ -636,104 +641,34 @@ public class MainActivity extends AppCompatActivity {
 
     private void reloadActiveTab() {
         TabItem target = findTab(activeTabId);
-        if (target != null && sharedWebView != null) {
+        if (target != null && printerView != null) {
             resolvedUrls.remove(target.id);
             loadTabUrl(target);
         }
     }
 
     private void loadTabUrl(TabItem tab) {
-        if (sharedWebView == null) return;
+        if (printerView == null) return;
         final String requestedTabId = tab.id;
         String cached = HostResolver.getCachedUrl(this, tab.url);
         if (cached != null) {
             resolvedUrls.put(tab.id, cached);
-            sharedWebView.stopLoading();
-            sharedWebView.loadUrl(cached);
+            printerView.setPrinter(tab.title, cached);
         }
 
         resolverPool.execute(() -> {
             String resolved = HostResolver.resolveUrlSync(MainActivity.this, tab.url);
             runOnUiThread(() -> {
-                if (sharedWebView == null || !requestedTabId.equals(activeTabId)) return;
+                if (printerView == null || !requestedTabId.equals(activeTabId)) return;
                 String prev = resolvedUrls.get(tab.id);
                 resolvedUrls.put(tab.id, resolved);
                 if (!resolved.equals(prev)) {
-                    sharedWebView.stopLoading();
-                    sharedWebView.loadUrl(resolved);
+                    printerView.setPrinter(tab.title, resolved);
+                } else {
+                    printerView.refreshNow();
                 }
             });
         });
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private WebView createConfiguredWebView() {
-        WebView webView = new WebView(this);
-        // Keep LAYER_TYPE_NONE so Chromium's GPU compositor draws directly without an extra FBO
-        webView.setLayerType(View.LAYER_TYPE_NONE, null);
-        webView.setInitialScale(125);
-        webView.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        webView.setBackgroundColor(Color.parseColor("#0B0D11"));
-
-        WebSettings settings = webView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUseWideViewPort(false);
-        settings.setLoadWithOverviewMode(false);
-        settings.setSupportZoom(false);
-        settings.setBuiltInZoomControls(false);
-
-        // Report as Android tablet (omit "Mobile" token)
-        String defaultUa = settings.getUserAgentString();
-        if (defaultUa != null && defaultUa.contains("Mobile")) {
-            settings.setUserAgentString(
-                defaultUa.replace(" Mobile ", " ").replace("Mobile Safari", "Safari")
-            );
-        }
-
-        webView.setWebChromeClient(new WebChromeClient());
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                super.onPageStarted(view, url, favicon);
-                view.evaluateJavascript(WEBVIEW_POLYFILL_JS, null);
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                super.onPageFinished(view, url);
-                if (url != null && !url.startsWith("data:") && !url.equals("about:blank")) {
-                    pendingRetry = false;
-                    mainHandler.removeCallbacks(retryRunnable);
-                }
-                view.evaluateJavascript(PERF_CSS_JS, null);
-            }
-
-            @Override
-            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                super.onReceivedError(view, request, error);
-                if (request != null && request.isForMainFrame()) {
-                    scheduleReconnect(view);
-                }
-            }
-        });
-
-        return webView;
-    }
-
-    private void scheduleReconnect(WebView view) {
-        pendingRetry = true;
-        mainHandler.removeCallbacks(retryRunnable);
-        String html = "<html><body style='margin:0;height:100vh;display:flex;align-items:center;"
-            + "justify-content:center;background:#0B0D11;color:#9CA3AF;font-family:sans-serif;"
-            + "font-size:16px;'>Connecting to printer...</body></html>";
-        view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
-        mainHandler.postDelayed(retryRunnable, 3000);
     }
 
     private TabItem findTab(String id) {

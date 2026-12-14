@@ -1,4 +1,4 @@
-# KlipperKiosk — Remote Management API
+# KlipperKiosk: Remote Management API
 
 The Android kiosk app runs a lightweight local HTTP JSON server on port **`8765`** and advertises itself via mDNS as **`klipper-kiosk.local`**, so you don't need a static IP.
 
@@ -292,8 +292,8 @@ Hides or shows the reload (`↻`) and settings (`⚙`) buttons in the top-right 
 
 ### 13. Exit / Re-Enter Android Kiosk Lock Task Mode
 
-- `POST /api/kiosk/exit` — Exits Device Owner Lock Task Mode, re-enables the status bar, and clears persistent Home launcher lock so you can access Android Settings.
-- `POST /api/kiosk/enter` — Re-applies Device Owner kiosk lock, disables the status bar, and re-enters Lock Task Mode.
+- `POST /api/kiosk/exit`: Exits Device Owner Lock Task Mode, re-enables the status bar, and clears persistent Home launcher lock so you can access Android Settings.
+- `POST /api/kiosk/enter`: Re-applies Device Owner kiosk lock, disables the status bar, and re-enters Lock Task Mode.
 
 **Response (`200 OK`):**
 ```json
@@ -352,7 +352,7 @@ Reports whether the tablet has a built-in IR emitter (`ConsumerIrManager`) and i
 
 Transmits an infrared pulse pattern through the tablet's built-in IR blaster. Supports either **raw microsecond patterns** or **Pronto Hex** strings.
 
-**Option A — Raw microsecond pattern:**
+**Option A (Raw microsecond pattern):**
 ```json
 {
   "frequency": 38000,
@@ -366,7 +366,7 @@ Transmits an infrared pulse pattern through the tablet's built-in IR blaster. Su
 - `repeat` *(optional, default `1`, max `10`)*: Number of times to transmit the pattern.
 - `repeatDelayMs` *(optional, default `100`, max `2000`)*: Delay in milliseconds between repeats.
 
-**Option B — Pronto Hex string:**
+**Option B (Pronto Hex string):**
 ```json
 {
   "prontoHex": "0000 006D 0022 0002 0157 00AC 0015 0016 0015 0041",
@@ -389,11 +389,11 @@ Transmits an infrared pulse pattern through the tablet's built-in IR blaster. Su
 
 ### 17. Sleep & Wake Mode
 
-Reduces power draw when idle by pausing the WebView/timers, showing a black tap-to-wake screen at minimum brightness, and releasing `FLAG_KEEP_SCREEN_ON` so Android can turn the LCD backlight off completely.
+Reduces power draw when idle by pausing Moonraker polling, showing a black tap-to-wake screen at minimum brightness, and releasing `FLAG_KEEP_SCREEN_ON` so Android can turn the LCD backlight off completely.
 
-- `POST /api/sleep` — Enters sleep mode immediately.
-- `POST /api/wake` — Wakes the display (even if the LCD turned off) and resumes the WebView.
-- `POST /api/sleep/config` — Sets the inactivity auto-sleep timeout in minutes (`0` disables auto-sleep; default `5`):
+- `POST /api/sleep`: Enters sleep mode immediately.
+- `POST /api/wake`: Wakes the display (even if the LCD turned off) and resumes polling.
+- `POST /api/sleep/config`: Sets the inactivity auto-sleep timeout in minutes (`0` disables auto-sleep; default `5`):
   ```json
   {
     "timeoutMinutes": 5
