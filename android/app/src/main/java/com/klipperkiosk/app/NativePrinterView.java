@@ -63,6 +63,9 @@ public class NativePrinterView extends LinearLayout {
     private volatile String currentTitle = "";
     private volatile String snapshotUrl = "";
     private volatile boolean paused = false;
+    private Runnable onConnectionLostListener;
+    private int consecutiveFailures = 0;
+    private long lastReResolveRequestMs = 0;
 
     private Section activeSection = Section.DASHBOARD;
     private double jogStepMm = 10.0;
@@ -172,10 +175,15 @@ public class NativePrinterView extends LinearLayout {
         switchSection(Section.DASHBOARD);
     }
 
+    public void setOnConnectionLostListener(Runnable listener) {
+        this.onConnectionLostListener = listener;
+    }
+
     public void setPrinter(String title, String resolvedBaseUrl) {
         this.currentTitle = title != null ? title : "";
         this.currentBaseUrl = MoonrakerClient.normalizeBaseUrl(resolvedBaseUrl);
         this.snapshotUrl = "";
+        this.consecutiveFailures = 0;
         this.lastStatus = new MoonrakerClient.PrinterStatus();
         statusTitleView.setText(currentTitle + ": Connecting...");
         statusTitleView.setTextColor(TEXT_PRIMARY);
@@ -783,8 +791,19 @@ public class NativePrinterView extends LinearLayout {
             statusSubView.setText(s.errorMessage.isEmpty() ? currentBaseUrl : s.errorMessage);
             shutdownActionsRow.setVisibility(View.GONE);
             printCard.setVisibility(View.GONE);
+
+            consecutiveFailures++;
+            long now = System.currentTimeMillis();
+            if (consecutiveFailures >= 2
+                && (now - lastReResolveRequestMs) >= 6000L
+                && onConnectionLostListener != null) {
+                lastReResolveRequestMs = now;
+                onConnectionLostListener.run();
+            }
             return;
         }
+
+        consecutiveFailures = 0;
 
         boolean isReady = "ready".equalsIgnoreCase(s.klippyState);
         statusTitleView.setText(currentTitle + ": " + s.klippyState.toUpperCase(Locale.US));

@@ -3,17 +3,22 @@ package com.klipperkiosk.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.SocketTimeoutException;
-import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 public final class HostResolver {
+    private static final String TAG = "HostResolver";
     private static final String PREFS_NAME = "klipperkiosk_host_cache";
     private static final Pattern IPV4_PATTERN = Pattern.compile("^(\\d{1,3}\\.){3}\\d{1,3}$");
 
@@ -36,10 +41,18 @@ public final class HostResolver {
     public static String getCachedUrl(Context context, String rawUrl) {
         try {
             Uri uri = Uri.parse(rawUrl);
-            String host = uri.getHost();
-            if (host == null || host.isEmpty() || IPV4_PATTERN.matcher(host).matches()
+            String host = MdnsResponder.normalizeHost(uri.getHost());
+            if (host.isEmpty() || IPV4_PATTERN.matcher(host).matches()
                 || "localhost".equalsIgnoreCase(host)) {
                 return rawUrl;
+            }
+            // Prefer live in-memory mDNS cache if available
+            MdnsResponder responder = MdnsResponder.getActiveInstance();
+            if (responder != null) {
+                String liveIp = responder.getFreshCachedIp(host, 0);
+                if (liveIp != null && !liveIp.isEmpty()) {
+                    return buildUrlWithIp(uri, liveIp);
+                }
             }
             SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String cachedIp = prefs.getString(host, null);
@@ -53,10 +66,14 @@ public final class HostResolver {
     }
 
     public static String resolveUrlSync(Context context, String rawUrl) {
+        return resolveUrlSync(context, rawUrl, false);
+    }
+
+    public static String resolveUrlSync(Context context, String rawUrl, boolean forceFresh) {
         try {
             Uri uri = Uri.parse(rawUrl);
-            String host = uri.getHost();
-            if (host == null || host.isEmpty() || IPV4_PATTERN.matcher(host).matches()
+            String host = MdnsResponder.normalizeHost(uri.getHost());
+            if (host.isEmpty() || IPV4_PATTERN.matcher(host).matches()
                 || "localhost".equalsIgnoreCase(host)) {
                 return rawUrl;
             }
@@ -73,34 +90,57 @@ public final class HostResolver {
                 path += "#" + uri.getEncodedFragment();
             }
 
-            Result res = resolveHost(context, host, scheme, port, path);
+            Result res = resolveHost(context, host, scheme, port, path, forceFresh);
             return res != null && res.url != null ? res.url : rawUrl;
-        } catch (Exception ignored) {
-            String cached = getCachedUrl(context, rawUrl);
-            return cached != null ? cached : rawUrl;
+        } catch (Exception e) {
+            Log.w(TAG, "resolveUrlSync failed for " + rawUrl + ": " + e.getMessage());
+            if (!forceFresh) {
+                String cached = getCachedUrl(context, rawUrl);
+                if (cached != null) return cached;
+            }
+            return rawUrl;
         }
     }
 
     public static Result resolveHost(Context context, String host, String scheme, int port, String path)
         throws Exception {
-        String finalHost = host.trim();
+        return resolveHost(context, host, scheme, port, path, false);
+    }
+
+    public static Result resolveHost(
+        Context context, String host, String scheme, int port, String path, boolean forceFresh
+    ) throws Exception {
+        String finalHost = MdnsResponder.normalizeHost(host);
         String normalizedPath = path == null ? "" : path.trim();
         if (!normalizedPath.isEmpty() && !normalizedPath.startsWith("/")) {
             normalizedPath = "/" + normalizedPath;
         }
 
-        String resolvedIp = resolveWithMdns(finalHost);
+        boolean isLocalDomain = finalHost.endsWith(".local");
+        String resolvedIp = null;
         String source = "mdns";
 
-        if (resolvedIp == null || resolvedIp.isEmpty()) {
-            InetAddress fallbackAddress = InetAddress.getByName(finalHost);
-            resolvedIp = fallbackAddress.getHostAddress();
+        if (isLocalDomain) {
+            // For .local hostnames, always query mDNS first instead of blocking on router DNS
+            resolvedIp = resolveWithMdns(context, finalHost, forceFresh);
+            if (resolvedIp == null || resolvedIp.isEmpty()) {
+                resolvedIp = resolveWithSystemDns(finalHost);
+                source = "dns";
+            }
+        } else {
+            resolvedIp = resolveWithSystemDns(finalHost);
             source = "dns";
+            if (resolvedIp == null || resolvedIp.isEmpty()) {
+                resolvedIp = resolveWithMdns(context, finalHost, forceFresh);
+                source = "mdns";
+            }
         }
 
         if (resolvedIp == null || resolvedIp.isEmpty()) {
             throw new IllegalStateException("Unable to resolve host: " + finalHost);
         }
+
+        Log.i(TAG, "Resolved " + finalHost + " -> " + resolvedIp + " via " + source);
 
         if (context != null) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -133,138 +173,171 @@ public final class HostResolver {
         return sb.toString();
     }
 
-    private static String resolveWithMdns(String host) {
+    private static String resolveWithSystemDns(String host) {
         try {
             InetAddress[] addresses = InetAddress.getAllByName(host);
             if (addresses != null) {
                 for (InetAddress address : addresses) {
-                    if (address instanceof Inet4Address) {
+                    if (address instanceof Inet4Address && !address.isLoopbackAddress()) {
                         return address.getHostAddress();
                     }
                 }
-                if (addresses.length > 0) {
+                if (addresses.length > 0 && !addresses[0].isLoopbackAddress()) {
                     return addresses[0].getHostAddress();
                 }
             }
         } catch (Exception ignored) {
         }
+        return null;
+    }
 
-        try (DatagramSocket socket = new DatagramSocket()) {
-            byte[] query = buildMdnsQuery(host);
-            InetAddress mdnsAddress = InetAddress.getByName("224.0.0.251");
-            socket.setSoTimeout(1200);
-            DatagramPacket packet = new DatagramPacket(query, query.length, mdnsAddress, 5353);
-            socket.send(packet);
+    private static String resolveWithMdns(Context context, String host, boolean forceFresh) {
+        String target = MdnsResponder.normalizeHost(host);
+        MdnsResponder responder = MdnsResponder.getActiveInstance();
 
-            long end = System.currentTimeMillis() + 1200;
-            byte[] buf = new byte[1500];
-            while (System.currentTimeMillis() < end) {
+        // 1. Check live mDNS cache from port-5353 listener unless caller demanded a fresh probe
+        if (responder != null) {
+            if (forceFresh) {
+                responder.invalidateHost(target);
+            } else {
+                String cached = responder.getFreshCachedIp(target, 60_000L);
+                if (cached != null) {
+                    return cached;
+                }
+            }
+
+            // 2. Actively query over the shared port-5353 MulticastSocket (receives multicast replies)
+            String activeIp = responder.queryActive(target, 1800);
+            if (activeIp != null) {
+                return activeIp;
+            }
+        }
+
+        // 3. Fallback: send direct unicast-response (QU=1) mDNS query bound to active Wi-Fi IPv4
+        WifiManager.MulticastLock tempLock = null;
+        try {
+            if (context != null) {
+                WifiManager wm = (WifiManager) context.getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    tempLock = wm.createMulticastLock("klipperkiosk_resolve");
+                    tempLock.setReferenceCounted(false);
+                    tempLock.acquire();
+                }
+            }
+            return queryUnicastMdns(target);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (tempLock != null && tempLock.isHeld()) {
                 try {
-                    DatagramPacket resp = new DatagramPacket(buf, buf.length);
-                    socket.receive(resp);
-                    String ip = parseMdnsResponseForA(resp.getData(), resp.getLength(), host);
-                    if (ip != null) {
-                        return ip;
-                    }
-                } catch (SocketTimeoutException ste) {
-                    break;
+                    tempLock.release();
                 } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static String queryUnicastMdns(String host) {
+        InetAddress localIpv4 = findActiveIpv4Address();
+        try (DatagramSocket socket = localIpv4 != null
+            ? new DatagramSocket(new InetSocketAddress(localIpv4, 0))
+            : new DatagramSocket()) {
+
+            byte[] quQuery = MdnsResponder.buildARecordQuery(host, true);
+            InetAddress mdnsAddress = InetAddress.getByName(MdnsResponder.MDNS_GROUP);
+            socket.setSoTimeout(500);
+
+            byte[] buf = new byte[2048];
+            for (int attempt = 0; attempt < 3; attempt++) {
+                socket.send(new DatagramPacket(quQuery, quQuery.length, mdnsAddress, MdnsResponder.MDNS_PORT));
+                long attemptEnd = System.currentTimeMillis() + 500;
+                while (System.currentTimeMillis() < attemptEnd) {
+                    try {
+                        DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                        socket.receive(resp);
+                        String ip = parseMdnsResponseForExactHost(resp.getData(), resp.getLength(), host);
+                        if (ip != null) {
+                            return ip;
+                        }
+                    } catch (SocketTimeoutException ste) {
+                        break;
+                    } catch (Exception ignored) {
+                    }
                 }
             }
         } catch (Exception ignored) {
         }
-
         return null;
     }
 
-    private static byte[] buildMdnsQuery(String host) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(new byte[]{0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
-        for (String p : host.split("\\.")) {
-            byte[] b = p.getBytes(StandardCharsets.UTF_8);
-            out.write(b.length);
-            out.write(b);
+    private static InetAddress findActiveIpv4Address() {
+        try {
+            NetworkInterface nif = MdnsResponder.findActiveIpv4Interface();
+            if (nif != null) {
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
+                        return addr;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
         }
-        out.write(0x00);
-        out.write(new byte[]{0x00, 0x01, 0x00, 0x01});
-        return out.toByteArray();
+        return null;
     }
 
-    private static String parseMdnsResponseForA(byte[] data, int len, String host) {
+    private static String parseMdnsResponseForExactHost(byte[] data, int len, String host) {
         try {
             if (len < 12) return null;
+            int flags = ((data[2] & 0xFF) << 8) | (data[3] & 0xFF);
+            // Only inspect DNS responses (QR bit == 1)
+            if ((flags & 0x8000) == 0) return null;
+
+            String target = MdnsResponder.normalizeHost(host);
             int qdcount = ((data[4] & 0xFF) << 8) | (data[5] & 0xFF);
             int ancount = ((data[6] & 0xFF) << 8) | (data[7] & 0xFF);
+            int nscount = ((data[8] & 0xFF) << 8) | (data[9] & 0xFF);
+            int arcount = ((data[10] & 0xFF) << 8) | (data[11] & 0xFF);
             int pos = 12;
 
             for (int i = 0; i < qdcount; i++) {
-                pos = skipName(data, pos, len);
-                pos += 4;
-                if (pos >= len) return null;
+                int next = MdnsResponder.readName(data, pos, len, null);
+                if (next < 0 || next + 4 > len) return null;
+                pos = next + 4;
             }
 
-            String fallbackIp = null;
-            for (int i = 0; i < ancount; i++) {
-                int namePos = pos;
-                pos = skipName(data, pos, len);
-                if (pos + 10 > len) return null;
-                int type = ((data[pos] & 0xFF) << 8) | (data[pos + 1] & 0xFF);
-                int rdlen = ((data[pos + 8] & 0xFF) << 8) | (data[pos + 9] & 0xFF);
-                pos += 10;
+            int totalRecords = ancount + nscount + arcount;
+            for (int i = 0; i < totalRecords; i++) {
+                StringBuilder nameBuf = new StringBuilder();
+                int next = MdnsResponder.readName(data, pos, len, nameBuf);
+                if (next < 0 || next + 10 > len) return null;
+
+                int type = ((data[next] & 0xFF) << 8) | (data[next + 1] & 0xFF);
+                long ttlSec = ((long) (data[next + 4] & 0xFF) << 24)
+                    | ((long) (data[next + 5] & 0xFF) << 16)
+                    | ((long) (data[next + 6] & 0xFF) << 8)
+                    | ((long) (data[next + 7] & 0xFF));
+                int rdlen = ((data[next + 8] & 0xFF) << 8) | (data[next + 9] & 0xFF);
+                pos = next + 10;
                 if (pos + rdlen > len) return null;
 
-                if (type == 1 && rdlen == 4) {
-                    String ip = (data[pos] & 0xFF) + "." + (data[pos + 1] & 0xFF) + "."
-                        + (data[pos + 2] & 0xFF) + "." + (data[pos + 3] & 0xFF);
-                    String answeredName = readNameAt(data, namePos, len);
-                    if (answeredName != null && answeredName.equalsIgnoreCase(host)) {
-                        return ip;
-                    }
-                    if (fallbackIp == null) {
-                        fallbackIp = ip;
+                if (type == 1 && rdlen == 4 && ttlSec > 0) {
+                    String answeredName = MdnsResponder.normalizeHost(nameBuf.toString());
+                    if (answeredName.equals(target)) {
+                        int b0 = data[pos] & 0xFF;
+                        int b1 = data[pos + 1] & 0xFF;
+                        int b2 = data[pos + 2] & 0xFF;
+                        int b3 = data[pos + 3] & 0xFF;
+                        if (b0 != 0 && b0 != 127) {
+                            return b0 + "." + b1 + "." + b2 + "." + b3;
+                        }
                     }
                 }
                 pos += rdlen;
             }
-            return fallbackIp;
+            return null;
         } catch (Exception ignored) {
             return null;
         }
     }
-
-    private static int skipName(byte[] data, int pos, int len) {
-        int original = pos;
-        while (pos < len) {
-            int l = data[pos] & 0xFF;
-            if (l == 0) return pos + 1;
-            if ((l & 0xC0) == 0xC0) return pos + 2;
-            pos += 1 + l;
-        }
-        return original;
-    }
-
-    private static String readNameAt(byte[] data, int pos, int len) {
-        try {
-            StringBuilder sb = new StringBuilder();
-            int i = pos;
-            while (i < len) {
-                int l = data[i] & 0xFF;
-                if (l == 0) break;
-                if ((l & 0xC0) == 0xC0) {
-                    int b2 = data[i + 1] & 0xFF;
-                    i = ((l & 0x3F) << 8) | b2;
-                    continue;
-                }
-                i++;
-                if (i + l > len) return null;
-                if (sb.length() > 0) sb.append('.');
-                sb.append(new String(data, i, l, StandardCharsets.UTF_8));
-                i += l;
-            }
-            return sb.toString();
-        } catch (Exception e) {
-            return null;
-        }
-    }
 }
-

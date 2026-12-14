@@ -157,6 +157,7 @@ public class MainActivity extends AppCompatActivity {
         loadState();
         buildNativeLayout();
         printerView = new NativePrinterView(this);
+        printerView.setOnConnectionLostListener(this::reResolveActiveTab);
         webContainer.addView(printerView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
@@ -244,13 +245,15 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onAvailable(Network network) {
                     if (mdnsResponder != null) {
-                        mdnsResponder.announceAsync();
+                        mdnsResponder.rebindAsync();
                     }
                     runOnUiThread(() -> {
                         if (pendingRetry) {
                             mainHandler.removeCallbacks(retryRunnable);
                             pendingRetry = false;
                             reloadActiveTab();
+                        } else if (!isSleeping) {
+                            reResolveActiveTab();
                         }
                     });
                 }
@@ -530,6 +533,10 @@ public class MainActivity extends AppCompatActivity {
         if (printerView != null) {
             printerView.setPaused(false);
         }
+        if (mdnsResponder != null) {
+            mdnsResponder.announceAsync();
+        }
+        reResolveActiveTab();
         applyKioskImmersiveMode();
         resetSleepTimer();
     }
@@ -643,21 +650,44 @@ public class MainActivity extends AppCompatActivity {
         TabItem target = findTab(activeTabId);
         if (target != null && printerView != null) {
             resolvedUrls.remove(target.id);
-            loadTabUrl(target);
+            loadTabUrl(target, true);
         }
     }
 
+    private void reResolveActiveTab() {
+        TabItem target = findTab(activeTabId);
+        if (target == null || printerView == null) return;
+        final String requestedTabId = target.id;
+        resolverPool.execute(() -> {
+            String resolved = HostResolver.resolveUrlSync(MainActivity.this, target.url, true);
+            runOnUiThread(() -> {
+                if (printerView == null || !requestedTabId.equals(activeTabId)) return;
+                String prev = resolvedUrls.get(target.id);
+                if (resolved != null && !resolved.equals(prev)) {
+                    resolvedUrls.put(target.id, resolved);
+                    printerView.setPrinter(target.title, resolved);
+                }
+            });
+        });
+    }
+
     private void loadTabUrl(TabItem tab) {
+        loadTabUrl(tab, false);
+    }
+
+    private void loadTabUrl(TabItem tab, boolean forceFresh) {
         if (printerView == null) return;
         final String requestedTabId = tab.id;
-        String cached = HostResolver.getCachedUrl(this, tab.url);
-        if (cached != null) {
-            resolvedUrls.put(tab.id, cached);
-            printerView.setPrinter(tab.title, cached);
+        if (!forceFresh) {
+            String cached = HostResolver.getCachedUrl(this, tab.url);
+            if (cached != null) {
+                resolvedUrls.put(tab.id, cached);
+                printerView.setPrinter(tab.title, cached);
+            }
         }
 
         resolverPool.execute(() -> {
-            String resolved = HostResolver.resolveUrlSync(MainActivity.this, tab.url);
+            String resolved = HostResolver.resolveUrlSync(MainActivity.this, tab.url, forceFresh);
             runOnUiThread(() -> {
                 if (printerView == null || !requestedTabId.equals(activeTabId)) return;
                 String prev = resolvedUrls.get(tab.id);
