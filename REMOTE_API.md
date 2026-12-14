@@ -217,11 +217,11 @@ Reorders the top tab strip according to the provided array of tab IDs. Any omitt
 
 ---
 
-### 9. Reset Tabs to `sites.ts` Defaults
+### 9. Reset Tabs to `sites.json` Defaults
 
 `POST /api/tabs/reset`
 
-Clears custom saved tabs and restores the default list bundled from `src/config/sites.ts`.
+Clears custom saved tabs and restores the default list bundled from `android/app/src/main/assets/sites.json`.
 
 **Response (`200 OK`):** Returns the restored `{ "activeTabId", "tabs" }` payload.
 

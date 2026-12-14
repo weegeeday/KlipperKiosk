@@ -1,0 +1,17 @@
+[
+  {
+    "id": "site-1",
+    "title": "Farz",
+    "url": "http://pi-klipper.local"
+  },
+  {
+    "id": "site-2",
+    "title": "Klip",
+    "url": "http://pi-klipper2.local"
+  },
+  {
+    "id": "site-3",
+    "title": "Ender",
+    "url": "http://pi-ender.local"
+  }
+]

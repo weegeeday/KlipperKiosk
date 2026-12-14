@@ -691,7 +691,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (tabs.isEmpty()) {
-            String assetJson = readAssetFile("public/sites.json");
+            String assetJson = readAssetFile("sites.json");
             if (assetJson != null) {
                 parseTabsJson(assetJson);
             }
@@ -980,7 +980,7 @@ public class MainActivity extends AppCompatActivity {
                 enterLockTaskIfDeviceOwner();
             })
             .setNegativeButton("Exit Kiosk", (d, w) -> exitKioskLockTask())
-            .setNeutralButton("Reset to sites.ts", (d, w) -> {
+            .setNeutralButton("Reset to sites.json", (d, w) -> {
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().remove(KEY_TABS_JSON).apply();
                 loadState();
                 saveState();
