@@ -31,25 +31,25 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Native Android KlipperScreen-style UI talking directly to Moonraker's REST API.
- * Designed for 60fps scrolling and low RAM on Android 6 tablets.
+ * Native Android KlipperScreen UI talking directly to Moonraker's REST API.
+ * Palette: warm charcoal neutral ramp + Safety Amber (#F59E0B) accent + Safety Red (#DC2626) for E-Stop/faults.
  */
 public class NativePrinterView extends LinearLayout {
 
-    private static final int BG_MAIN = Color.parseColor("#0B0D11");
-    private static final int BG_RAIL = Color.parseColor("#13161D");
-    private static final int BG_CARD = Color.parseColor("#181C25");
-    private static final int BG_BTN = Color.parseColor("#232936");
-    private static final int BG_BTN_ACTIVE = Color.parseColor("#2D3A4F");
-    private static final int BORDER = Color.parseColor("#2A303E");
-    private static final int TEXT_PRIMARY = Color.parseColor("#F3F4F6");
-    private static final int TEXT_MUTED = Color.parseColor("#9CA3AF");
-    private static final int ACCENT = Color.parseColor("#38BDF8");
-    private static final int ORANGE = Color.parseColor("#F97316");
-    private static final int BLUE = Color.parseColor("#60A5FA");
-    private static final int GREEN = Color.parseColor("#22C55E");
-    private static final int RED = Color.parseColor("#DC2626");
-    private static final int AMBER = Color.parseColor("#F59E0B");
+    // Neutral surface ramp (warm charcoal, WCAG AA verified)
+    private static final int BG_MAIN = Color.parseColor("#0E1014");
+    private static final int BG_RAIL = Color.parseColor("#13161C");
+    private static final int BG_CARD = Color.parseColor("#161920");
+    private static final int BG_SURFACE = Color.parseColor("#202530");
+    private static final int BG_SURFACE_ACTIVE = Color.parseColor("#2A3140");
+    private static final int BORDER = Color.parseColor("#2E3544");
+    private static final int TEXT_PRIMARY = Color.parseColor("#F4F5F7");
+    private static final int TEXT_MUTED = Color.parseColor("#A6AEBE");
+
+    // 1 deliberate accent + 1 safety color
+    private static final int ACCENT = Color.parseColor("#F59E0B");
+    private static final int ON_ACCENT = Color.parseColor("#0E1014");
+    private static final int DANGER = Color.parseColor("#DC2626");
 
     private enum Section {
         DASHBOARD, MOVE, FILES, MACROS, CAMERA
@@ -67,13 +67,11 @@ public class NativePrinterView extends LinearLayout {
     private Section activeSection = Section.DASHBOARD;
     private double jogStepMm = 10.0;
 
-    // Navigation rail buttons
     private final List<Button> navButtons = new ArrayList<>();
     private final Section[] navOrder = {
         Section.DASHBOARD, Section.MOVE, Section.FILES, Section.MACROS, Section.CAMERA
     };
 
-    // Content panels
     private FrameLayout contentHost;
     private ScrollView dashboardPanel;
     private ScrollView movePanel;
@@ -82,6 +80,11 @@ public class NativePrinterView extends LinearLayout {
     private FrameLayout cameraPanel;
 
     // Dashboard widgets
+    private TextView extActualView;
+    private TextView extTargetView;
+    private TextView bedActualView;
+    private TextView bedTargetView;
+    private TextView fanValueView;
     private TextView statusTitleView;
     private TextView statusSubView;
     private LinearLayout shutdownActionsRow;
@@ -90,9 +93,6 @@ public class NativePrinterView extends LinearLayout {
     private TextView printMetaView;
     private ProgressBar printProgressBar;
     private Button pauseResumeBtn;
-    private TextView extTempView;
-    private TextView bedTempView;
-    private TextView fanSpeedView;
 
     // Move widgets
     private TextView posReadoutView;
@@ -149,7 +149,7 @@ public class NativePrinterView extends LinearLayout {
                             cameraImageView.setImageBitmap(bmp);
                             cameraStatusView.setVisibility(View.GONE);
                         } else {
-                            cameraStatusView.setText("No webcam snapshot at " + snapshotUrl);
+                            cameraStatusView.setText("No webcam snapshot available at " + snapshotUrl);
                             cameraStatusView.setVisibility(View.VISIBLE);
                         }
                     });
@@ -177,9 +177,17 @@ public class NativePrinterView extends LinearLayout {
         this.currentBaseUrl = MoonrakerClient.normalizeBaseUrl(resolvedBaseUrl);
         this.snapshotUrl = "";
         this.lastStatus = new MoonrakerClient.PrinterStatus();
-        statusTitleView.setText(currentTitle + " - Connecting...");
+        statusTitleView.setText(currentTitle + ": Connecting...");
+        statusTitleView.setTextColor(TEXT_PRIMARY);
         statusSubView.setText(currentBaseUrl);
+        extActualView.setText("--.-°");
+        extTargetView.setText("Target --°");
+        bedActualView.setText("--.-°");
+        bedTargetView.setText("Target --°");
+        fanValueView.setText("--%");
         cameraImageView.setImageBitmap(null);
+        cameraStatusView.setText("Loading webcam snapshot...");
+        cameraStatusView.setVisibility(View.VISIBLE);
         filesListContainer.removeAllViews();
         macrosContainer.removeAllViews();
         consoleLogView.setText("");
@@ -225,7 +233,7 @@ public class NativePrinterView extends LinearLayout {
         ));
     }
 
-    private GradientDrawable roundedBox(int fill, int stroke, int radiusDp) {
+    private GradientDrawable box(int fill, int stroke, int radiusDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
         d.setCornerRadius(dp(radiusDp));
@@ -235,24 +243,24 @@ public class NativePrinterView extends LinearLayout {
         return d;
     }
 
-    private Button makeButton(String text, int bg, int textColor, OnClickListener listener) {
+    private Button makeButton(String text, int bg, int textColor, int borderColor, OnClickListener listener) {
         Button b = new Button(getContext());
         b.setText(text);
         b.setTextColor(textColor);
         b.setAllCaps(false);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setBackground(roundedBox(bg, BORDER, 8));
+        b.setBackground(box(bg, borderColor, 6));
         b.setPadding(dp(12), dp(10), dp(12), dp(10));
         b.setMinimumHeight(dp(48));
         b.setOnClickListener(listener);
         return b;
     }
 
-    private LinearLayout makeCard(String heading) {
+    private LinearLayout makePanel(String heading) {
         LinearLayout card = new LinearLayout(getContext());
         card.setOrientation(VERTICAL);
-        card.setBackground(roundedBox(BG_CARD, BORDER, 10));
+        card.setBackground(box(BG_CARD, BORDER, 4));
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -264,9 +272,9 @@ public class NativePrinterView extends LinearLayout {
             TextView h = new TextView(getContext());
             h.setText(heading);
             h.setTextColor(TEXT_MUTED);
-            h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             h.setTypeface(Typeface.DEFAULT_BOLD);
-            h.setPadding(0, 0, 0, dp(8));
+            h.setPadding(0, 0, 0, dp(10));
             card.addView(h);
         }
         return card;
@@ -276,13 +284,13 @@ public class NativePrinterView extends LinearLayout {
         LinearLayout rail = new LinearLayout(getContext());
         rail.setOrientation(VERTICAL);
         rail.setBackgroundColor(BG_RAIL);
-        rail.setPadding(dp(8), dp(8), dp(8), dp(8));
-        rail.setLayoutParams(new LayoutParams(dp(116), ViewGroup.LayoutParams.MATCH_PARENT));
+        rail.setPadding(dp(8), dp(10), dp(8), dp(10));
+        rail.setLayoutParams(new LayoutParams(dp(124), ViewGroup.LayoutParams.MATCH_PARENT));
 
         String[] labels = {"Dashboard", "Move", "Files", "Macros", "Camera"};
         for (int i = 0; i < labels.length; i++) {
             final Section sec = navOrder[i];
-            Button btn = makeButton(labels[i], BG_BTN, TEXT_PRIMARY, v -> switchSection(sec));
+            Button btn = makeButton(labels[i], BG_SURFACE, TEXT_PRIMARY, BORDER, v -> switchSection(sec));
             LayoutParams lp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
             lp.bottomMargin = dp(8);
             btn.setLayoutParams(lp);
@@ -294,7 +302,8 @@ public class NativePrinterView extends LinearLayout {
         spacer.setLayoutParams(new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         rail.addView(spacer);
 
-        Button estop = makeButton("E-STOP", RED, Color.WHITE, v -> runAction("/printer/emergency_stop", "Emergency Stop sent!"));
+        Button estop = makeButton("E-STOP", DANGER, Color.WHITE, DANGER,
+            v -> runAction("/printer/emergency_stop", "Emergency Stop sent"));
         estop.setLayoutParams(new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
         rail.addView(estop);
 
@@ -327,32 +336,111 @@ public class NativePrinterView extends LinearLayout {
     private void buildDashboardPanel() {
         dashboardPanel = new ScrollView(getContext());
         dashboardPanel.setFillViewport(true);
-        LinearLayout body = new LinearLayout(getContext());
-        body.setOrientation(VERTICAL);
-        body.setPadding(dp(16), dp(14), dp(16), dp(16));
-        dashboardPanel.addView(body);
 
-        // Status Card
-        LinearLayout statusCard = makeCard("PRINTER STATUS");
+        LinearLayout outer = new LinearLayout(getContext());
+        outer.setOrientation(VERTICAL);
+        outer.setPadding(dp(16), dp(14), dp(16), dp(16));
+        dashboardPanel.addView(outer);
+
+        // Two-column asymmetric instrument grid (58% Thermal focal point / 42% Machine & Print)
+        LinearLayout columns = new LinearLayout(getContext());
+        columns.setOrientation(HORIZONTAL);
+        columns.setLayoutParams(new LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        LinearLayout leftCol = new LinearLayout(getContext());
+        leftCol.setOrientation(VERTICAL);
+        LayoutParams leftLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 58f);
+        leftLp.rightMargin = dp(12);
+        leftCol.setLayoutParams(leftLp);
+
+        LinearLayout rightCol = new LinearLayout(getContext());
+        rightCol.setOrientation(VERTICAL);
+        rightCol.setLayoutParams(new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 42f));
+
+        // Left Focal Card: Thermal Telemetry
+        LinearLayout tempCard = makePanel("THERMAL TELEMETRY");
+        LinearLayout tempRow = new LinearLayout(getContext());
+        tempRow.setOrientation(HORIZONTAL);
+
+        LinearLayout extTile = createThermalTile("EXTRUDER", v -> promptTargetTemp("Extruder Target (°C)", "M104 S"));
+        extActualView = (TextView) extTile.getChildAt(1);
+        extTargetView = (TextView) extTile.getChildAt(2);
+        LayoutParams etLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        etLp.rightMargin = dp(10);
+        extTile.setLayoutParams(etLp);
+
+        LinearLayout bedTile = createThermalTile("HEATER BED", v -> promptTargetTemp("Bed Target (°C)", "M140 S"));
+        bedActualView = (TextView) bedTile.getChildAt(1);
+        bedTargetView = (TextView) bedTile.getChildAt(2);
+        bedTile.setLayoutParams(new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        tempRow.addView(extTile);
+        tempRow.addView(bedTile);
+        tempCard.addView(tempRow);
+
+        // Part fan strip
+        LinearLayout fanRow = new LinearLayout(getContext());
+        fanRow.setOrientation(HORIZONTAL);
+        fanRow.setGravity(Gravity.CENTER_VERTICAL);
+        fanRow.setBackground(box(BG_SURFACE, BORDER, 4));
+        fanRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LayoutParams flp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        flp.topMargin = dp(10);
+        fanRow.setLayoutParams(flp);
+        fanRow.setOnClickListener(v -> promptFanSpeed());
+
+        TextView fanLabel = new TextView(getContext());
+        fanLabel.setText("PART COOLING FAN (TAP TO SET)");
+        fanLabel.setTextColor(TEXT_MUTED);
+        fanLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        fanLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        fanLabel.setLayoutParams(new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        fanValueView = new TextView(getContext());
+        fanValueView.setText("--%");
+        fanValueView.setTextColor(TEXT_PRIMARY);
+        fanValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        fanValueView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+
+        fanRow.addView(fanLabel);
+        fanRow.addView(fanValueView);
+        tempCard.addView(fanRow);
+
+        // Presets row
+        LinearLayout presets = new LinearLayout(getContext());
+        presets.setOrientation(HORIZONTAL);
+        presets.setPadding(0, dp(12), 0, 0);
+        addPresetBtn(presets, "Cooldown", BG_SURFACE, TEXT_PRIMARY, "TURN_OFF_HEATERS", true);
+        addPresetBtn(presets, "PLA 200/60", BG_SURFACE, TEXT_PRIMARY, "M104 S200\nM140 S60", true);
+        addPresetBtn(presets, "PETG 235/80", BG_SURFACE, TEXT_PRIMARY, "M104 S235\nM140 S80", false);
+        tempCard.addView(presets);
+        leftCol.addView(tempCard);
+
+        // Right Column: Machine Status & Quick Actions
+        LinearLayout statusCard = makePanel("MACHINE STATE");
         statusTitleView = new TextView(getContext());
         statusTitleView.setText("Connecting...");
         statusTitleView.setTextColor(TEXT_PRIMARY);
-        statusTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        statusTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         statusTitleView.setTypeface(Typeface.DEFAULT_BOLD);
         statusCard.addView(statusTitleView);
 
         statusSubView = new TextView(getContext());
         statusSubView.setTextColor(TEXT_MUTED);
         statusSubView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        statusSubView.setPadding(0, dp(4), 0, 0);
+        statusSubView.setPadding(0, dp(6), 0, 0);
         statusCard.addView(statusSubView);
 
         shutdownActionsRow = new LinearLayout(getContext());
         shutdownActionsRow.setOrientation(HORIZONTAL);
-        shutdownActionsRow.setPadding(0, dp(10), 0, 0);
+        shutdownActionsRow.setPadding(0, dp(12), 0, 0);
         shutdownActionsRow.setVisibility(View.GONE);
-        Button restartBtn = makeButton("Restart Klipper", BG_BTN, AMBER, v -> runAction("/printer/restart", "Restarting Klipper..."));
-        Button fwRestartBtn = makeButton("Firmware Restart", BG_BTN, AMBER, v -> runAction("/printer/firmware_restart", "Firmware restarting..."));
+        Button restartBtn = makeButton("Restart", BG_SURFACE, ACCENT, ACCENT,
+            v -> runAction("/printer/restart", "Restarting Klipper..."));
+        Button fwRestartBtn = makeButton("Firmware Restart", ACCENT, ON_ACCENT, ACCENT,
+            v -> runAction("/printer/firmware_restart", "Firmware restarting..."));
         LayoutParams rlp = new LayoutParams(0, dp(48), 1f);
         rlp.rightMargin = dp(8);
         restartBtn.setLayoutParams(rlp);
@@ -360,14 +448,27 @@ public class NativePrinterView extends LinearLayout {
         shutdownActionsRow.addView(restartBtn);
         shutdownActionsRow.addView(fwRestartBtn);
         statusCard.addView(shutdownActionsRow);
-        body.addView(statusCard);
 
-        // Print Progress Card (shown during print/pause)
-        printCard = makeCard("ACTIVE PRINT");
+        LinearLayout quickRow = new LinearLayout(getContext());
+        quickRow.setOrientation(HORIZONTAL);
+        quickRow.setPadding(0, dp(12), 0, 0);
+        Button homeBtn = makeButton("Home All", ACCENT, ON_ACCENT, ACCENT, v -> runGcode("G28", "Homing all axes..."));
+        Button motorsBtn = makeButton("Motors Off", BG_SURFACE, TEXT_PRIMARY, BORDER, v -> runGcode("M84", "Motors disabled"));
+        LayoutParams qlp = new LayoutParams(0, dp(48), 1f);
+        qlp.rightMargin = dp(8);
+        homeBtn.setLayoutParams(qlp);
+        motorsBtn.setLayoutParams(new LayoutParams(0, dp(48), 1f));
+        quickRow.addView(homeBtn);
+        quickRow.addView(motorsBtn);
+        statusCard.addView(quickRow);
+        rightCol.addView(statusCard);
+
+        // Active Print Card
+        printCard = makePanel("ACTIVE PRINT");
         printCard.setVisibility(View.GONE);
         printFilenameView = new TextView(getContext());
         printFilenameView.setTextColor(TEXT_PRIMARY);
-        printFilenameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        printFilenameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         printFilenameView.setTypeface(Typeface.DEFAULT_BOLD);
         printFilenameView.setSingleLine(true);
         printFilenameView.setEllipsize(TextUtils.TruncateAt.END);
@@ -375,83 +476,75 @@ public class NativePrinterView extends LinearLayout {
 
         printMetaView = new TextView(getContext());
         printMetaView.setTextColor(TEXT_MUTED);
-        printMetaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        printMetaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        printMetaView.setTypeface(Typeface.MONOSPACE);
         printMetaView.setPadding(0, dp(4), 0, dp(8));
         printCard.addView(printMetaView);
 
         printProgressBar = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleHorizontal);
         printProgressBar.setMax(100);
-        printProgressBar.setLayoutParams(new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16)));
+        printProgressBar.setLayoutParams(new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)));
         printCard.addView(printProgressBar);
 
         LinearLayout printBtns = new LinearLayout(getContext());
         printBtns.setOrientation(HORIZONTAL);
-        printBtns.setPadding(0, dp(10), 0, 0);
-        pauseResumeBtn = makeButton("Pause", BG_BTN, ACCENT, v -> {
+        printBtns.setPadding(0, dp(12), 0, 0);
+        pauseResumeBtn = makeButton("Pause", BG_SURFACE, TEXT_PRIMARY, BORDER, v -> {
             if ("paused".equalsIgnoreCase(lastStatus.printState)) {
                 runAction("/printer/print/resume", "Resuming print...");
             } else {
                 runAction("/printer/print/pause", "Pausing print...");
             }
         });
-        Button cancelBtn = makeButton("Cancel Print", BG_BTN, RED, v -> confirmCancelPrint());
-        LayoutParams plp = new LayoutParams(0, dp(50), 1f);
+        Button cancelBtn = makeButton("Cancel Print", DANGER, Color.WHITE, DANGER, v -> confirmCancelPrint());
+        LayoutParams plp = new LayoutParams(0, dp(48), 1f);
         plp.rightMargin = dp(8);
         pauseResumeBtn.setLayoutParams(plp);
-        cancelBtn.setLayoutParams(new LayoutParams(0, dp(50), 1f));
+        cancelBtn.setLayoutParams(new LayoutParams(0, dp(48), 1f));
         printBtns.addView(pauseResumeBtn);
         printBtns.addView(cancelBtn);
         printCard.addView(printBtns);
-        body.addView(printCard);
+        rightCol.addView(printCard);
 
-        // Temperatures Card
-        LinearLayout tempCard = makeCard("TEMPERATURES");
-        LinearLayout tempRow = new LinearLayout(getContext());
-        tempRow.setOrientation(HORIZONTAL);
-
-        extTempView = createTempTile("Extruder", ORANGE, v -> promptTargetTemp("Extruder Target (°C)", "M104 S"));
-        bedTempView = createTempTile("Heater Bed", BLUE, v -> promptTargetTemp("Bed Target (°C)", "M140 S"));
-        fanSpeedView = createTempTile("Part Fan", ACCENT, v -> promptFanSpeed());
-
-        LayoutParams tlp1 = new LayoutParams(0, dp(88), 1f);
-        tlp1.rightMargin = dp(8);
-        extTempView.setLayoutParams(tlp1);
-        LayoutParams tlp2 = new LayoutParams(0, dp(88), 1f);
-        tlp2.rightMargin = dp(8);
-        bedTempView.setLayoutParams(tlp2);
-        fanSpeedView.setLayoutParams(new LayoutParams(0, dp(88), 1f));
-
-        tempRow.addView(extTempView);
-        tempRow.addView(bedTempView);
-        tempRow.addView(fanSpeedView);
-        tempCard.addView(tempRow);
-
-        LinearLayout presets = new LinearLayout(getContext());
-        presets.setOrientation(HORIZONTAL);
-        presets.setPadding(0, dp(10), 0, 0);
-        addPresetBtn(presets, "Cooldown", TEXT_PRIMARY, "TURN_OFF_HEATERS", true);
-        addPresetBtn(presets, "PLA 200/60", ORANGE, "M104 S200\nM140 S60", true);
-        addPresetBtn(presets, "PETG 235/80", ORANGE, "M104 S235\nM140 S80", true);
-        addPresetBtn(presets, "Home All", GREEN, "G28", false);
-        tempCard.addView(presets);
-        body.addView(tempCard);
+        columns.addView(leftCol);
+        columns.addView(rightCol);
+        outer.addView(columns);
     }
 
-    private TextView createTempTile(String label, int color, OnClickListener onClick) {
-        TextView tv = new TextView(getContext());
-        tv.setText(label + "\n--.-°C");
-        tv.setTextColor(color);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setGravity(Gravity.CENTER);
-        tv.setBackground(roundedBox(BG_BTN, BORDER, 8));
-        tv.setPadding(dp(8), dp(8), dp(8), dp(8));
-        tv.setOnClickListener(onClick);
-        return tv;
+    private LinearLayout createThermalTile(String label, OnClickListener onClick) {
+        LinearLayout tile = new LinearLayout(getContext());
+        tile.setOrientation(VERTICAL);
+        tile.setBackground(box(BG_SURFACE, BORDER, 4));
+        tile.setPadding(dp(14), dp(14), dp(14), dp(14));
+        tile.setOnClickListener(onClick);
+
+        TextView head = new TextView(getContext());
+        head.setText(label);
+        head.setTextColor(TEXT_MUTED);
+        head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+
+        TextView actual = new TextView(getContext());
+        actual.setText("--.-°");
+        actual.setTextColor(TEXT_PRIMARY);
+        actual.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
+        actual.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        actual.setPadding(0, dp(6), 0, dp(4));
+
+        TextView target = new TextView(getContext());
+        target.setText("Target --°");
+        target.setTextColor(ACCENT);
+        target.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        target.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+
+        tile.addView(head);
+        tile.addView(actual);
+        tile.addView(target);
+        return tile;
     }
 
-    private void addPresetBtn(LinearLayout parent, String label, int color, String gcode, boolean marginRight) {
-        Button b = makeButton(label, BG_BTN, color, v -> runGcode(gcode, label));
+    private void addPresetBtn(LinearLayout parent, String label, int bg, int color, String gcode, boolean marginRight) {
+        Button b = makeButton(label, bg, color, BORDER, v -> runGcode(gcode, label));
         LayoutParams lp = new LayoutParams(0, dp(48), 1f);
         if (marginRight) lp.rightMargin = dp(8);
         b.setLayoutParams(lp);
@@ -466,28 +559,27 @@ public class NativePrinterView extends LinearLayout {
         body.setPadding(dp(16), dp(14), dp(16), dp(16));
         movePanel.addView(body);
 
-        LinearLayout card = makeCard("TOOLHEAD & JOG");
+        LinearLayout card = makePanel("TOOLHEAD POSITION & JOG");
         posReadoutView = new TextView(getContext());
-        posReadoutView.setText("X: 0.0   Y: 0.0   Z: 0.0");
+        posReadoutView.setText("X: 0.00   Y: 0.00   Z: 0.00");
         posReadoutView.setTextColor(TEXT_PRIMARY);
-        posReadoutView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        posReadoutView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         posReadoutView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        posReadoutView.setPadding(0, 0, 0, dp(10));
+        posReadoutView.setPadding(0, 0, 0, dp(12));
         card.addView(posReadoutView);
 
-        // Step selector
         LinearLayout stepRow = new LinearLayout(getContext());
         stepRow.setOrientation(HORIZONTAL);
-        stepRow.setPadding(0, 0, 0, dp(10));
+        stepRow.setPadding(0, 0, 0, dp(12));
         double[] steps = {0.1, 1, 10, 50, 100};
         for (int i = 0; i < steps.length; i++) {
             final double step = steps[i];
             String lbl = (step == (long) step ? String.valueOf((long) step) : String.valueOf(step)) + " mm";
-            Button b = makeButton(lbl, step == jogStepMm ? BG_BTN_ACTIVE : BG_BTN, TEXT_PRIMARY, v -> {
+            Button b = makeButton(lbl, BG_SURFACE, TEXT_PRIMARY, BORDER, v -> {
                 jogStepMm = step;
                 updateStepButtons();
             });
-            LayoutParams lp = new LayoutParams(0, dp(46), 1f);
+            LayoutParams lp = new LayoutParams(0, dp(48), 1f);
             if (i < steps.length - 1) lp.rightMargin = dp(6);
             b.setLayoutParams(lp);
             stepButtons.add(b);
@@ -495,40 +587,39 @@ public class NativePrinterView extends LinearLayout {
         }
         card.addView(stepRow);
 
-        // XY + Z jog grid
         LinearLayout row1 = new LinearLayout(getContext());
         row1.setOrientation(HORIZONTAL);
         row1.setPadding(0, 0, 0, dp(8));
-        addJogBtn(row1, "Home All", GREEN, v -> runGcode("G28", "Homing All"), true);
-        addJogBtn(row1, "Y +", ACCENT, v -> jogAxis("Y", 1, 3000), true);
-        addJogBtn(row1, "Home XY", GREEN, v -> runGcode("G28 X Y", "Homing XY"), true);
-        addJogBtn(row1, "Z +", BLUE, v -> jogAxis("Z", 1, 900), false);
+        addJogBtn(row1, "Home All", ACCENT, ON_ACCENT, v -> runGcode("G28", "Homing all axes..."), true);
+        addJogBtn(row1, "Y +", BG_SURFACE, TEXT_PRIMARY, v -> jogAxis("Y", 1, 3000), true);
+        addJogBtn(row1, "Home XY", BG_SURFACE, TEXT_PRIMARY, v -> runGcode("G28 X Y", "Homing XY..."), true);
+        addJogBtn(row1, "Z +", BG_SURFACE, TEXT_PRIMARY, v -> jogAxis("Z", 1, 900), false);
         card.addView(row1);
 
         LinearLayout row2 = new LinearLayout(getContext());
         row2.setOrientation(HORIZONTAL);
         row2.setPadding(0, 0, 0, dp(8));
-        addJogBtn(row2, "X -", ACCENT, v -> jogAxis("X", -1, 3000), true);
-        addJogBtn(row2, "Home Z", GREEN, v -> runGcode("G28 Z", "Homing Z"), true);
-        addJogBtn(row2, "X +", ACCENT, v -> jogAxis("X", 1, 3000), true);
-        addJogBtn(row2, "Z -", BLUE, v -> jogAxis("Z", -1, 900), false);
+        addJogBtn(row2, "X -", BG_SURFACE, TEXT_PRIMARY, v -> jogAxis("X", -1, 3000), true);
+        addJogBtn(row2, "Home Z", BG_SURFACE, TEXT_PRIMARY, v -> runGcode("G28 Z", "Homing Z..."), true);
+        addJogBtn(row2, "X +", BG_SURFACE, TEXT_PRIMARY, v -> jogAxis("X", 1, 3000), true);
+        addJogBtn(row2, "Z -", BG_SURFACE, TEXT_PRIMARY, v -> jogAxis("Z", -1, 900), false);
         card.addView(row2);
 
         LinearLayout row3 = new LinearLayout(getContext());
         row3.setOrientation(HORIZONTAL);
-        addJogBtn(row3, "Retract 10mm", ORANGE, v -> runGcode("M83\nG1 E-10 F300", "Retracting 10mm"), true);
-        addJogBtn(row3, "Y -", ACCENT, v -> jogAxis("Y", -1, 3000), true);
-        addJogBtn(row3, "Extrude 10mm", ORANGE, v -> runGcode("M83\nG1 E10 F300", "Extruding 10mm"), true);
-        addJogBtn(row3, "Motors Off", AMBER, v -> runGcode("M84", "Motors disabled"), false);
+        addJogBtn(row3, "Retract 10mm", BG_SURFACE, TEXT_PRIMARY, v -> runGcode("M83\nG1 E-10 F300", "Retracting 10mm"), true);
+        addJogBtn(row3, "Y -", BG_SURFACE, TEXT_PRIMARY, v -> jogAxis("Y", -1, 3000), true);
+        addJogBtn(row3, "Extrude 10mm", BG_SURFACE, TEXT_PRIMARY, v -> runGcode("M83\nG1 E10 F300", "Extruding 10mm"), true);
+        addJogBtn(row3, "Motors Off", BG_SURFACE, TEXT_MUTED, v -> runGcode("M84", "Motors disabled"), false);
         card.addView(row3);
 
         body.addView(card);
         updateStepButtons();
     }
 
-    private void addJogBtn(LinearLayout row, String label, int color, OnClickListener click, boolean rightMargin) {
-        Button b = makeButton(label, BG_BTN, color, click);
-        LayoutParams lp = new LayoutParams(0, dp(62), 1f);
+    private void addJogBtn(LinearLayout row, String label, int bg, int color, OnClickListener click, boolean rightMargin) {
+        Button b = makeButton(label, bg, color, bg == ACCENT ? ACCENT : BORDER, click);
+        LayoutParams lp = new LayoutParams(0, dp(64), 1f);
         if (rightMargin) lp.rightMargin = dp(8);
         b.setLayoutParams(lp);
         row.addView(b);
@@ -538,7 +629,9 @@ public class NativePrinterView extends LinearLayout {
         double[] steps = {0.1, 1, 10, 50, 100};
         for (int i = 0; i < stepButtons.size() && i < steps.length; i++) {
             boolean active = Math.abs(steps[i] - jogStepMm) < 0.001;
-            stepButtons.get(i).setBackground(roundedBox(active ? BG_BTN_ACTIVE : BG_BTN, active ? ACCENT : BORDER, 8));
+            Button b = stepButtons.get(i);
+            b.setBackground(box(active ? ACCENT : BG_SURFACE, active ? ACCENT : BORDER, 6));
+            b.setTextColor(active ? ON_ACCENT : TEXT_PRIMARY);
         }
     }
 
@@ -564,13 +657,13 @@ public class NativePrinterView extends LinearLayout {
         filesHeaderView = new TextView(getContext());
         filesHeaderView.setText("G-CODE FILES");
         filesHeaderView.setTextColor(TEXT_MUTED);
-        filesHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        filesHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         filesHeaderView.setTypeface(Typeface.DEFAULT_BOLD);
         filesHeaderView.setLayoutParams(new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         headerRow.addView(filesHeaderView);
 
-        Button refreshFilesBtn = makeButton("Refresh", BG_BTN, ACCENT, v -> loadFiles());
-        refreshFilesBtn.setLayoutParams(new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+        Button refreshFilesBtn = makeButton("Refresh", BG_SURFACE, TEXT_PRIMARY, BORDER, v -> loadFiles());
+        refreshFilesBtn.setLayoutParams(new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
         headerRow.addView(refreshFilesBtn);
         body.addView(headerRow);
 
@@ -594,8 +687,7 @@ public class NativePrinterView extends LinearLayout {
         macroScroll.addView(macrosContainer);
         macrosPanel.addView(macroScroll);
 
-        // Console card at bottom
-        LinearLayout consoleCard = makeCard("CONSOLE");
+        LinearLayout consoleCard = makePanel("CONSOLE");
         consoleCard.setLayoutParams(new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230)));
 
         ScrollView logScroll = new ScrollView(getContext());
@@ -614,14 +706,14 @@ public class NativePrinterView extends LinearLayout {
         consoleInput.setHint("Send G-code (e.g. G28, M105)...");
         consoleInput.setHintTextColor(TEXT_MUTED);
         consoleInput.setTextColor(TEXT_PRIMARY);
-        consoleInput.setBackground(roundedBox(BG_MAIN, BORDER, 8));
+        consoleInput.setBackground(box(BG_MAIN, BORDER, 4));
         consoleInput.setPadding(dp(12), dp(8), dp(12), dp(8));
         consoleInput.setSingleLine(true);
-        LayoutParams ilp = new LayoutParams(0, dp(46), 1f);
+        LayoutParams ilp = new LayoutParams(0, dp(48), 1f);
         ilp.rightMargin = dp(8);
         consoleInput.setLayoutParams(ilp);
 
-        Button sendBtn = makeButton("Send", ACCENT, Color.parseColor("#081018"), v -> {
+        Button sendBtn = makeButton("Send", ACCENT, ON_ACCENT, ACCENT, v -> {
             String cmd = consoleInput.getText().toString().trim();
             if (!cmd.isEmpty()) {
                 consoleInput.setText("");
@@ -629,7 +721,7 @@ public class NativePrinterView extends LinearLayout {
                 uiHandler.postDelayed(this::loadConsoleOnly, 500);
             }
         });
-        sendBtn.setLayoutParams(new LayoutParams(dp(90), dp(46)));
+        sendBtn.setLayoutParams(new LayoutParams(dp(96), dp(48)));
         inputRow.addView(consoleInput);
         inputRow.addView(sendBtn);
         consoleCard.addView(inputRow);
@@ -650,7 +742,7 @@ public class NativePrinterView extends LinearLayout {
         ));
 
         cameraStatusView = new TextView(getContext());
-        cameraStatusView.setText("Loading webcam...");
+        cameraStatusView.setText("Loading webcam snapshot...");
         cameraStatusView.setTextColor(TEXT_MUTED);
         cameraStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         cameraPanel.addView(cameraStatusView, new FrameLayout.LayoutParams(
@@ -668,7 +760,7 @@ public class NativePrinterView extends LinearLayout {
 
         for (int i = 0; i < navButtons.size(); i++) {
             boolean active = navOrder[i] == section;
-            navButtons.get(i).setBackground(roundedBox(active ? BG_BTN_ACTIVE : BG_BTN, active ? ACCENT : BORDER, 8));
+            navButtons.get(i).setBackground(box(active ? BG_SURFACE_ACTIVE : BG_SURFACE, active ? ACCENT : BORDER, 6));
             navButtons.get(i).setTextColor(active ? ACCENT : TEXT_PRIMARY);
         }
 
@@ -686,8 +778,8 @@ public class NativePrinterView extends LinearLayout {
         lastStatus = s;
 
         if (!s.connected) {
-            statusTitleView.setText(currentTitle + " - Offline");
-            statusTitleView.setTextColor(RED);
+            statusTitleView.setText(currentTitle + ": Offline");
+            statusTitleView.setTextColor(DANGER);
             statusSubView.setText(s.errorMessage.isEmpty() ? currentBaseUrl : s.errorMessage);
             shutdownActionsRow.setVisibility(View.GONE);
             printCard.setVisibility(View.GONE);
@@ -695,10 +787,10 @@ public class NativePrinterView extends LinearLayout {
         }
 
         boolean isReady = "ready".equalsIgnoreCase(s.klippyState);
-        statusTitleView.setText(currentTitle + " - " + s.klippyState.toUpperCase(Locale.US));
-        statusTitleView.setTextColor(isReady ? GREEN : AMBER);
+        statusTitleView.setText(currentTitle + ": " + s.klippyState.toUpperCase(Locale.US));
+        statusTitleView.setTextColor(isReady ? TEXT_PRIMARY : ACCENT);
         statusSubView.setText(isReady
-            ? ("State: " + s.printState + "   |   Homed: " + (s.homedAxes.isEmpty() ? "none" : s.homedAxes.toUpperCase(Locale.US)))
+            ? ("Print state: " + s.printState + "   |   Homed: " + (s.homedAxes.isEmpty() ? "none" : s.homedAxes.toUpperCase(Locale.US)))
             : s.klippyMessage);
         shutdownActionsRow.setVisibility(isReady ? View.GONE : View.VISIBLE);
 
@@ -707,15 +799,17 @@ public class NativePrinterView extends LinearLayout {
         if (activePrint) {
             int pct = (int) Math.round(s.progress * 100.0);
             printFilenameView.setText(s.filename.isEmpty() ? "Printing..." : s.filename);
-            printMetaView.setText(String.format(Locale.US, "%d%%   |   Elapsed: %s   |   %s",
+            printMetaView.setText(String.format(Locale.US, "%d%%  |  %s  |  %s",
                 pct, formatDuration((long) s.printDuration), s.printState.toUpperCase(Locale.US)));
             printProgressBar.setProgress(pct);
             pauseResumeBtn.setText("paused".equalsIgnoreCase(s.printState) ? "Resume" : "Pause");
         }
 
-        extTempView.setText(String.format(Locale.US, "Extruder\n%.1f°C / %.0f°C", s.extruderTemp, s.extruderTarget));
-        bedTempView.setText(String.format(Locale.US, "Heater Bed\n%.1f°C / %.0f°C", s.bedTemp, s.bedTarget));
-        fanSpeedView.setText(String.format(Locale.US, "Part Fan\n%d%%", (int) Math.round(s.fanSpeed * 100.0)));
+        extActualView.setText(String.format(Locale.US, "%.1f°", s.extruderTemp));
+        extTargetView.setText(String.format(Locale.US, "Target %.0f°C", s.extruderTarget));
+        bedActualView.setText(String.format(Locale.US, "%.1f°", s.bedTemp));
+        bedTargetView.setText(String.format(Locale.US, "Target %.0f°C", s.bedTarget));
+        fanValueView.setText(String.format(Locale.US, "%d%%", (int) Math.round(s.fanSpeed * 100.0)));
         posReadoutView.setText(String.format(Locale.US, "X: %.2f   Y: %.2f   Z: %.2f   (Homed: %s)",
             s.posX, s.posY, s.posZ, s.homedAxes.isEmpty() ? "none" : s.homedAxes.toUpperCase(Locale.US)));
     }
@@ -746,21 +840,38 @@ public class NativePrinterView extends LinearLayout {
                         LinearLayout row = new LinearLayout(getContext());
                         row.setOrientation(HORIZONTAL);
                         row.setGravity(Gravity.CENTER_VERTICAL);
-                        row.setBackground(roundedBox(BG_CARD, BORDER, 8));
+                        row.setBackground(box(BG_CARD, BORDER, 4));
                         row.setPadding(dp(14), dp(12), dp(14), dp(12));
                         LayoutParams rlp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                         rlp.bottomMargin = dp(8);
                         row.setLayoutParams(rlp);
 
+                        LinearLayout meta = new LinearLayout(getContext());
+                        meta.setOrientation(VERTICAL);
+                        meta.setLayoutParams(new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
                         TextView name = new TextView(getContext());
-                        name.setText(f.path + "\n" + String.format(Locale.US, "%.2f MB", f.size / (1024.0 * 1024.0)));
+                        name.setText(f.path);
                         name.setTextColor(TEXT_PRIMARY);
                         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-                        name.setLayoutParams(new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                        row.addView(name);
+                        name.setTypeface(Typeface.DEFAULT_BOLD);
+                        name.setSingleLine(true);
+                        name.setEllipsize(TextUtils.TruncateAt.END);
 
-                        Button printBtn = makeButton("Print", BG_BTN_ACTIVE, ACCENT, v -> confirmStartPrint(f.path));
-                        printBtn.setLayoutParams(new LayoutParams(dp(96), dp(46)));
+                        TextView size = new TextView(getContext());
+                        size.setText(String.format(Locale.US, "%.2f MB", f.size / (1024.0 * 1024.0)));
+                        size.setTextColor(TEXT_MUTED);
+                        size.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                        size.setTypeface(Typeface.MONOSPACE);
+
+                        meta.addView(name);
+                        meta.addView(size);
+                        row.addView(meta);
+
+                        Button printBtn = makeButton("Print", ACCENT, ON_ACCENT, ACCENT, v -> confirmStartPrint(f.path));
+                        LayoutParams pLp = new LayoutParams(dp(96), dp(48));
+                        pLp.leftMargin = dp(12);
+                        printBtn.setLayoutParams(pLp);
                         row.addView(printBtn);
                         filesListContainer.addView(row);
                     }
@@ -798,7 +909,7 @@ public class NativePrinterView extends LinearLayout {
                             macrosContainer.addView(row);
                         }
                         final String macro = macros.get(i);
-                        Button b = makeButton(macro, BG_BTN, TEXT_PRIMARY, v -> runGcode(macro, "Macro: " + macro));
+                        Button b = makeButton(macro, BG_SURFACE, TEXT_PRIMARY, BORDER, v -> runGcode(macro, "Macro: " + macro));
                         LayoutParams lp = new LayoutParams(0, dp(48), 1f);
                         if (i % 3 != 2) lp.rightMargin = dp(8);
                         b.setLayoutParams(lp);
@@ -907,7 +1018,7 @@ public class NativePrinterView extends LinearLayout {
                             switchSection(Section.DASHBOARD);
                         });
                     } catch (Exception e) {
-                        uiHandler.post(() -> Toast.makeText(getContext(), "Print failed: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                        uiHandler.post(() -> Toast.makeText(getContext(), "Print failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
                     }
                 });
             })

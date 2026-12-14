@@ -76,13 +76,13 @@ public class MainActivity extends AppCompatActivity {
     private static final int REMOTE_API_PORT = 8765;
     private static final String MDNS_HOSTNAME = "klipper-kiosk.local";
 
-    private static final int COLOR_BG_CHROME = Color.parseColor("#111318");
-    private static final int COLOR_BG_TAB = Color.parseColor("#1A1D24");
-    private static final int COLOR_BG_TAB_ACTIVE = Color.parseColor("#272C38");
-    private static final int COLOR_BORDER = Color.parseColor("#2B303C");
-    private static final int COLOR_TEXT = Color.parseColor("#F3F4F6");
-    private static final int COLOR_MUTED = Color.parseColor("#9CA3AF");
-    private static final int COLOR_ACCENT = Color.parseColor("#38BDF8");
+    private static final int COLOR_BG_CHROME = Color.parseColor("#0E1014");
+    private static final int COLOR_BG_TAB = Color.parseColor("#161920");
+    private static final int COLOR_BG_TAB_ACTIVE = Color.parseColor("#202530");
+    private static final int COLOR_BORDER = Color.parseColor("#2E3544");
+    private static final int COLOR_TEXT = Color.parseColor("#F4F5F7");
+    private static final int COLOR_MUTED = Color.parseColor("#A6AEBE");
+    private static final int COLOR_ACCENT = Color.parseColor("#F59E0B");
 
     private static final class TabItem {
         String id;
@@ -435,8 +435,8 @@ public class MainActivity extends AppCompatActivity {
         sleepOverlay.setClickable(true);
         sleepOverlay.setFocusable(true);
         TextView sleepHint = new TextView(this);
-        sleepHint.setText("Sleeping - Tap to wake");
-        sleepHint.setTextColor(Color.parseColor("#333842"));
+        sleepHint.setText("Sleeping. Tap anywhere to wake.");
+        sleepHint.setTextColor(Color.parseColor("#7C8594"));
         sleepHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
